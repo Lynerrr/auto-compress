@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AUTO-COMPRESS</title>
+<style>
+  :root { --fg:#ff6ad5; --warn:#ffb000; --bad:#ff4f4f;
+    --dim:color-mix(in srgb, var(--fg) 55%, #000); --bg:color-mix(in srgb, var(--fg) 4%, #000); }
+  * { box-sizing:border-box }
+  html,body { margin:0; background:var(--bg); color:var(--fg);
+    font:15px/1.45 "IBM Plex Mono","DejaVu Sans Mono",ui-monospace,monospace; }
+  body { min-height:100vh; padding:24px; text-shadow:0 0 4px color-mix(in srgb, var(--fg) 55%, transparent); }
+  body::before { content:""; position:fixed; inset:0; pointer-events:none; z-index:9;
+    background:repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,.28) 2px 3px); }
+  body::after { content:""; position:fixed; inset:0; pointer-events:none; z-index:10;
+    background:radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(0,0,0,.7) 100%);
+    animation:flicker 6s infinite; }
+  @keyframes flicker { 0%,100%{opacity:1} 50%{opacity:.93} 52%{opacity:1} }
+  @keyframes blink { 50% { opacity:0 } }
+  @media (prefers-reduced-motion: reduce) { body::after, .blink { animation:none !important } }
+  main { max-width:1100px; margin:0 auto; }
+  pre.logo { margin:0 0 4px; font-size:12px; line-height:1.1; color:var(--fg); }
+  .sub { color:var(--dim); margin-bottom:18px; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; }
+  .colors { display:flex; gap:6px; align-items:center; margin-left:auto; }
+  .sw { width:20px; height:20px; padding:0; border:2px solid var(--dim); cursor:pointer; }
+  .sw[aria-pressed="true"] { border-color:#fff; box-shadow:0 0 6px var(--fg); }
+  .sw:hover, .sw:focus-visible { background:var(--c) !important; border-color:#fff; }
+  #custom { width:28px; height:22px; padding:0; border:1px solid var(--dim); background:none; cursor:pointer; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+  fieldset { border:3px double var(--dim); margin:0; padding:10px 14px 14px; min-width:0; }
+  legend { padding:0 8px; color:var(--bg); background:var(--fg); text-shadow:none; font-weight:bold; }
+  .wide { grid-column:1/-1; }
+  .row { display:flex; justify-content:space-between; gap:12px; white-space:nowrap; }
+  .row span:last-child { overflow:hidden; text-overflow:ellipsis; }
+  .k { color:var(--dim); }
+  .big { font-size:28px; letter-spacing:2px; }
+  .bar { white-space:pre; overflow:hidden; }
+  .warn { color:var(--warn); text-shadow:0 0 4px rgba(255,176,0,.6); }
+  .bad { color:var(--bad); text-shadow:0 0 4px rgba(255,79,79,.6); }
+  .blink { animation:blink 1s steps(1) infinite; }
+  button { font:inherit; background:transparent; color:var(--fg); border:2px solid var(--fg); padding:6px 16px;
+    cursor:pointer; text-shadow:inherit; letter-spacing:1px; }
+  button:hover, button:focus-visible { background:var(--fg); color:var(--bg); text-shadow:none; outline:none; }
+  button.small { font-size:12px; padding:1px 8px; margin:2px 0 4px; border-width:1px; }
+  button.go { font-size:20px; padding:8px 28px; }
+  label { display:block; margin-top:8px; color:var(--dim); }
+  input, select, textarea { width:100%; font:inherit; background:#000; color:var(--fg); border:1px solid var(--dim);
+    padding:4px 6px; text-shadow:inherit; }
+  input:focus, select:focus, textarea:focus { outline:1px solid var(--fg); }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; color:var(--dim); font-weight:normal; border-bottom:1px dashed var(--dim); }
+  td, th { padding:3px 8px 3px 0; white-space:nowrap; }
+  td.f { max-width:360px; overflow:hidden; text-overflow:ellipsis; }
+  .hist { max-height:360px; overflow:auto; }
+  .hint { color:var(--dim); font-size:13px; }
+  #msg { margin-left:12px; }
+</style>
+</head>
+<body>
+<main>
+<pre class="logo" aria-label="AUTO-COMPRESS">
+ _____ _____ _____ _____     _____ _____ _____ _____ _____ _____ _____ _____
+|  _  |  |  |_   _|     |___|     |     |     |  _  | __  |   __|   __|   __|
+|     |  |  | | | |  |  |___|   --|  |  | | | |   __|    -|   __|__   |__   |
+|__|__|_____| |_| |_____|   |_____|_____|_|_|_|__|  |__|__|_____|_____|_____|
+</pre>
+<div class="sub"><span>REPLAY SHRINKER v0.1 // <span id="clock"></span> <span class="blink">█</span></span>
+  <span class="colors" role="group" aria-label="Color"><span>COLOR</span><span id="swatches"></span>
+    <input type="color" id="custom" title="Custom color" aria-label="Custom color"></span></div>
+
+<div class="grid">
+  <fieldset>
+    <legend>STATUS</legend>
+    <div class="big" id="state">BOOTING</div>
+    <div id="reason" class="k">&nbsp;</div>
+    <div style="margin-top:12px"><button class="go" id="toggle">[ START ]</button></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>SYSTEM</legend>
+    <div class="row"><span class="k">CPU (others)</span><span id="cpu"></span></div>
+    <div class="bar" id="cpubar"></div>
+    <div class="row"><span class="k">GPU</span><span id="gpu"></span></div>
+    <div class="bar" id="gpubar"></div>
+    <div class="row"><span class="k">GAME</span><span id="game"></span></div>
+    <div style="text-align:right"><button class="small" id="notgame" hidden title="Add to the NOT A GAME list so it no longer pauses compression">[ not demanding, ignore it ]</button></div>
+    <div class="k" style="margin-top:6px">DISKS (free / total)</div>
+    <div id="disks"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>TOTALS</legend>
+    <div class="row"><span class="k">SPACE RECLAIMED</span><span class="big" id="saved"></span></div>
+    <div class="row"><span class="k">FILES COMPRESSED</span><span id="done"></span></div>
+    <div class="row"><span class="k">QUEUE</span><span id="queue"></span></div>
+    <div class="row"><span class="k">EST. LEFT TO SAVE</span><span id="est"></span></div>
+    <div class="row"><span class="k">QUEUE ETA</span><span id="qeta"></span></div>
+    <div class="hint" style="text-align:right">pure encoding time; pauses for games/load come on top</div>
+  </fieldset>
+
+  <fieldset class="wide">
+    <legend>CURRENT JOB</legend>
+    <div id="job" class="k">-- no job --</div>
+  </fieldset>
+
+  <fieldset class="wide">
+    <legend>LOG</legend>
+    <div class="hist"><table>
+      <thead><tr><th>WHEN</th><th>FILE</th><th>BEFORE</th><th>AFTER</th><th>RATIO</th><th>TIME</th><th>NOTE</th></tr></thead>
+      <tbody id="hist"></tbody>
+    </table></div>
+  </fieldset>
+
+  <fieldset class="wide">
+    <legend>SETTINGS</legend>
+    <form id="cfg">
+      <div class="two">
+        <div>
+          <label for="encoder">ENCODER</label>
+          <select id="encoder"></select>
+          <div class="hint" id="enchint"></div>
+          <label for="quality">QUALITY (CRF / QP, lower = better + bigger)</label>
+          <input id="quality" type="number" min="0" max="255">
+          <label for="preset">PRESET (CPU encoders only)</label>
+          <input id="preset">
+          <label for="prefix">FILE PREFIX</label>
+          <input id="prefix">
+          <label for="dirs">FOLDERS (one per line)</label>
+          <textarea id="dirs" rows="3"></textarea>
+        </div>
+        <div>
+          <label for="max_cpu">PAUSE IF OTHER CPU USE &gt; %</label>
+          <input id="max_cpu" type="number" min="0" max="100">
+          <label for="max_gpu">PAUSE IF GPU BUSY &gt; %</label>
+          <input id="max_gpu" type="number" min="0" max="100">
+          <label for="resume_after">RESUME AFTER N SECONDS OF CALM</label>
+          <input id="resume_after" type="number" min="0">
+          <label for="min_age">IGNORE FILES NEWER THAN N SECONDS</label>
+          <input id="min_age" type="number" min="0">
+          <label for="games">GAME PROCESSES (name or path contains, one per line)</label>
+          <textarea id="games" rows="3"></textarea>
+          <label for="ignore">NOT A GAME (skip processes containing, one per line)</label>
+          <textarea id="ignore" rows="3"></textarea>
+        </div>
+      </div>
+      <div style="margin-top:12px"><button type="submit">[ SAVE ]</button><span id="msg"></span></div>
+    </form>
+  </fieldset>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+// color theme: stored per browser, no server round-trip
+const SWATCHES = {pink:"#ff6ad5", green:"#39ff88", amber:"#ffb000", cyan:"#3fe8ff", purple:"#b48cff", white:"#e8e8e8"};
+function setColor(c) {
+  document.documentElement.style.setProperty("--fg", c);
+  localStorage.setItem("ac-color", c);
+  $("custom").value = c;
+  for (const b of document.querySelectorAll(".sw")) b.setAttribute("aria-pressed", b.dataset.c === c);
+}
+$("swatches").style.display = "inline-flex"; $("swatches").style.gap = "6px";
+$("swatches").innerHTML = Object.entries(SWATCHES).map(([n, c]) =>
+  `<button class="sw" title="${n}" aria-label="${n}" data-c="${c}" style="background:${c};--c:${c}"></button>`).join("");
+$("swatches").onclick = e => { if (e.target.dataset.c) setColor(e.target.dataset.c); };
+$("custom").oninput = e => setColor(e.target.value);
+setColor(localStorage.getItem("ac-color") || SWATCHES.pink);
+const HINTS = {
+  libsvtav1: ["AV1 on CPU. CRF 0-63: 38 ≈ 10 Mbps for CS2 1440p60, VMAF ~95. 36 = safer, 40 = smaller. Preset 0-13: 6 is the sweet spot, 8 = 40% faster but ~10% bigger.", 38, "6"],
+  libx265:   ["HEVC on CPU. CRF 0-51, ~22-26 is good. Preset ultrafast..veryslow.", 24, "medium"],
+  av1_vaapi: ["AV1 on the AMD GPU. QP 0-255, ~100-140 is good. Fast, bigger files.", 120, "6"],
+  hevc_vaapi:["HEVC on the AMD GPU. QP 0-51, ~24-28 is good. Fast, bigger files.", 26, "6"],
+};
+const NUM = ["quality","max_cpu","max_gpu","resume_after","min_age"];
+let cfg = null, formLoaded = false;
+
+const gb = b => b >= 1e12 ? (b/1e12).toFixed(1) + " TB" : (b/1e9).toFixed(b >= 1e11 ? 0 : 1) + " GB";
+const mb = b => b >= 1e9 ? gb(b) : (b/1e6).toFixed(0) + " MB";
+const bar = (pct, w = 34) => { const n = Math.round(Math.max(0, Math.min(100, pct)) / 100 * w); return "[" + "█".repeat(n) + "░".repeat(w - n) + "]"; };
+const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
+  return h ? h + "h" + String(m).padStart(2, "0") + "m" : m + "m" + String(s%60).padStart(2, "0") + "s"; };
+const base = p => p.split("/").pop();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function fillForm(c, encoders) {
+  $("encoder").innerHTML = encoders.map(e => `<option>${e}</option>`).join("");
+  for (const k of ["encoder","preset","prefix",...NUM]) $(k).value = c[k];
+  $("dirs").value = c.dirs.join("\n");
+  $("games").value = c.games.join("\n");
+  $("ignore").value = c.ignore.join("\n");
+  $("enchint").textContent = HINTS[c.encoder][0];
+}
+
+$("encoder").onchange = () => {
+  const h = HINTS[$("encoder").value];
+  $("enchint").textContent = h[0]; $("quality").value = h[1]; $("preset").value = h[2];
+};
+
+async function send(c) {
+  const r = await fetch("/api/config", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(c)});
+  if (!r.ok) throw new Error(await r.text());
+  cfg = c;
+}
+
+$("cfg").onsubmit = async e => {
+  e.preventDefault();
+  const c = {...cfg};
+  for (const k of ["encoder","preset","prefix"]) c[k] = $(k).value.trim();
+  for (const k of NUM) c[k] = Number($(k).value);
+  c.dirs = $("dirs").value.split("\n").map(s => s.trim()).filter(Boolean);
+  c.games = $("games").value.split("\n").map(s => s.trim()).filter(Boolean);
+  c.ignore = $("ignore").value.split("\n").map(s => s.trim()).filter(Boolean);
+  try { await send(c); $("msg").className = ""; $("msg").textContent = "> SAVED"; }
+  catch (err) { $("msg").className = "bad"; $("msg").textContent = "> ERROR: " + err.message; }
+  setTimeout(() => $("msg").textContent = "", 3000);
+};
+
+$("notgame").onclick = async () => {
+  const key = $("notgame").dataset.key;
+  if (!cfg || !key || cfg.ignore.includes(key)) return;
+  await send({...cfg, ignore: [...cfg.ignore, key]});
+  $("ignore").value = cfg.ignore.join("\n"); // keep the form in sync so a later SAVE doesn't drop it
+  tick();
+};
+
+$("toggle").onclick = async () => { if (cfg) { await send({...cfg, paused: !cfg.paused}); tick(); } };
+
+function render(d) {
+  const s = d.status;
+  cfg = d.config;
+  if (!formLoaded) { fillForm(d.config, d.encoders); formLoaded = true; }
+
+  $("toggle").textContent = d.config.paused ? "[ START ]" : "[ PAUSE ]";
+  const st = (s.state || "boot").toUpperCase();
+  $("state").textContent = "> " + st;
+  $("state").className = "big " + ({THROTTLED:"warn", WAITING:"warn", PAUSED:"warn"}[st] || "");
+  $("reason").textContent = s.reason || " ";
+
+  $("cpu").textContent = s.cpu_other.toFixed(0) + "% / max " + d.config.max_cpu + "%";
+  $("cpubar").textContent = bar(s.cpu_other);
+  $("cpubar").className = "bar " + (s.cpu_other > d.config.max_cpu ? "warn" : "");
+  $("gpu").textContent = s.gpu.toFixed(0) + "% / max " + d.config.max_gpu + "%";
+  $("gpubar").textContent = bar(s.gpu);
+  $("gpubar").className = "bar " + (s.gpu > d.config.max_gpu ? "warn" : "");
+  $("game").textContent = s.game || "none";
+  $("game").className = s.game ? "warn" : "";
+  $("notgame").hidden = !s.game_key;
+  $("notgame").dataset.key = s.game_key || "";
+  $("disks").innerHTML = s.disks.map(k => {
+    const used = k.total ? 100 - k.free / k.total * 100 : 0;
+    return `<div class="row"><span class="k">${esc(k.dirs.join(", "))}</span><span>${gb(k.free)} / ${gb(k.total)}</span></div>` +
+      `<div class="bar ${used > 95 ? "bad" : used > 85 ? "warn" : ""}">${bar(used, 28)} ${used.toFixed(0)}%</div>`;
+  }).join("");
+
+  const ok = d.history.filter(h => h.ok && h.new < h.orig);
+  const ratio = ok.length ? ok.reduce((a, h) => a + h.new, 0) / ok.reduce((a, h) => a + h.orig, 0) : 0.2;
+  $("saved").textContent = gb(d.saved);
+  $("done").textContent = d.done;
+  $("queue").textContent = s.queue_count + " files, " + gb(s.queue_bytes);
+  $("est").textContent = "~" + gb(s.queue_bytes * (1 - ratio));
+  // seconds of encoding per source byte, from recent finished jobs
+  const timed = ok.filter(h => h.secs > 0).slice(0, 30);
+  const perByte = timed.length ? timed.reduce((a, h) => a + h.secs, 0) / timed.reduce((a, h) => a + h.orig, 0) : 0;
+  const left = s.queue_bytes - (s.job ? s.job.size * Math.min(1, s.job.done / (s.job.duration || 1)) : 0);
+  $("qeta").textContent = !s.queue_count ? "done ✓" : perByte ? "~" + hms(left * perByte) : "after first file…";
+
+  const j = s.job;
+  if (j) {
+    const pct = j.duration ? j.done / j.duration * 100 : 0;
+    const sp = parseFloat(j.speed) || 0;
+    const eta = sp > 0 ? hms((j.duration - j.done) / sp) : "--";
+    const projected = j.done > 0 ? j.out_size / j.done * j.duration : 0;
+    $("job").className = "";
+    $("job").innerHTML =
+      `<div class="row"><span class="k">FILE</span><span>${esc(j.file)}</span></div>` +
+      `<div class="bar">${bar(pct, 60)} ${pct.toFixed(1)}%</div>` +
+      `<div class="row"><span class="k">SPEED</span><span>${esc(j.speed || "--")}</span></div>` +
+      `<div class="row"><span class="k">ETA</span><span>${st === "ENCODING" ? eta : "frozen (" + esc(s.reason) + ")"}</span></div>` +
+      `<div class="row"><span class="k">SIZE</span><span>${mb(j.size)} → ~${projected ? mb(projected) : "--"}</span></div>`;
+  } else { $("job").className = "k"; $("job").textContent = "-- no job --"; }
+
+  $("hist").innerHTML = d.history.map(h => {
+    const when = new Date(h.at * 1000).toLocaleString([], {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit"});
+    const r = h.ok && h.orig ? Math.round(h.new / h.orig * 100) + "%" : "--";
+    return `<tr class="${h.ok ? "" : "bad"}"><td>${when}</td><td class="f" title="${esc(h.path)}">${esc(base(h.path))}</td>` +
+      `<td>${mb(h.orig)}</td><td>${h.ok ? mb(h.new) : "--"}</td><td>${r}</td><td>${h.secs ? hms(h.secs) : ""}</td><td>${esc(h.msg)}</td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="k">nothing yet</td></tr>`;
+}
+
+async function tick() {
+  try { render(await (await fetch("/api/status")).json()); }
+  catch { $("state").textContent = "> LINK LOST"; $("state").className = "big bad blink"; }
+}
+const clock = () => $("clock").textContent = new Date().toLocaleTimeString();
+clock(); setInterval(clock, 1000);
+setInterval(tick, 1000);
+tick();
+</script>
+</body>
+</html>
