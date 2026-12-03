@@ -17,7 +17,7 @@ ok()   { echo "  $(c 32 '✓') $*"; }
 warn() { echo "  $(c 33 '!') $*"; }
 die()  { echo "  $(c 31 '✗') $*" >&2; exit 1; }
 # read from the terminal even when the script itself comes from `curl | bash`
-ask() { local a; read -r -p "  $1 " a </dev/tty || true; echo "$a"; }
+ask() { local a=""; if (exec </dev/tty) 2>/dev/null; then read -r -p "  $1 " a </dev/tty || true; fi; echo "$a"; }
 json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
 
 distro_hint() {
