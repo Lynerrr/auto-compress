@@ -27,7 +27,7 @@
   .sw[aria-pressed="true"] { border-color:#fff; box-shadow:0 0 6px var(--fg); }
   .sw:hover, .sw:focus-visible { background:var(--c) !important; border-color:#fff; }
   #custom { width:28px; height:22px; padding:0; border:1px solid var(--dim); background:none; cursor:pointer; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:16px; }
   fieldset { border:3px double var(--dim); margin:0; padding:10px 14px 14px; min-width:0; }
   legend { padding:0 8px; color:var(--bg); background:var(--fg); text-shadow:none; font-weight:bold; }
   .wide { grid-column:1/-1; }
@@ -56,6 +56,21 @@
   .hist { max-height:360px; overflow:auto; }
   .hint { color:var(--dim); font-size:13px; }
   #msg { margin-left:12px; }
+  .row span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width:600px) {
+    body { padding:10px; font-size:14px; }
+    pre.logo { font-size:min(7.5px, 1.65vw); }
+    .colors { margin-left:0; flex-wrap:wrap; }
+    .sw { width:32px; height:32px; }
+    #custom { width:40px; height:34px; }
+    .big { font-size:22px; }
+    .two { grid-template-columns:1fr; }
+    button.go { width:100%; padding:14px; }
+    button.small { padding:8px 12px; }
+    input, select, textarea { font-size:16px; } /* below 16px iOS zooms in on focus */
+    .hist { max-height:none; }
+    td.f { max-width:160px; }
+  }
 </style>
 </head>
 <body>
@@ -178,7 +193,7 @@ let cfg = null, formLoaded = false;
 
 const gb = b => b >= 1e12 ? (b/1e12).toFixed(1) + " TB" : (b/1e9).toFixed(b >= 1e11 ? 0 : 1) + " GB";
 const mb = b => b >= 1e9 ? gb(b) : (b/1e6).toFixed(0) + " MB";
-const bar = (pct, w = 34) => { const n = Math.round(Math.max(0, Math.min(100, pct)) / 100 * w); return "[" + "█".repeat(n) + "░".repeat(w - n) + "]"; };
+const bar = (pct, w = 34) => { if (innerWidth < 600) w = Math.min(w, 22); const n = Math.round(Math.max(0, Math.min(100, pct)) / 100 * w); return "[" + "█".repeat(n) + "░".repeat(w - n) + "]"; };
 const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
   return h ? h + "h" + String(m).padStart(2, "0") + "m" : m + "m" + String(s%60).padStart(2, "0") + "s"; };
 const base = p => p.split("/").pop();

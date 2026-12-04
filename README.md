@@ -38,6 +38,8 @@ journalctl --user -u auto-compress -f      # logs
 systemctl --user restart auto-compress     # restart
 ```
 
+**From your phone:** set `"bind": "0.0.0.0"` in the config and restart. A random `token` is generated and the full link (`http://<ip>:8787/?token=…`) is printed in the journal; open it once and a cookie keeps you logged in. Reach the PC through a VPN (ZeroTier/Tailscale) or a tunnel rather than opening the port to the internet. Behind a tunnel that talks to 127.0.0.1, set `token` yourself.
+
 Settings: `~/.config/auto-compress/config.json` · history: `~/.local/state/auto-compress/history.json`
 
 ## Uninstall

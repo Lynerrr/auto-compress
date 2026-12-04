@@ -32,6 +32,8 @@ struct Config {
     min_age: u64,      // skip files modified more recently than this (still being written)
     paused: bool,
     port: u16,
+    bind: String,  // 0.0.0.0 to reach the UI from other devices; then a token is required
+    token: String, // when set, every request needs it (?token=… once, then a cookie)
 }
 
 impl Default for Config {
@@ -57,6 +59,8 @@ impl Default for Config {
             min_age: 120,
             paused: true, // first run waits for the user to check settings before touching originals
             port: 8787,
+            bind: "127.0.0.1".into(),
+            token: String::new(),
         }
     }
 }
@@ -560,18 +564,52 @@ async fn set_config(State(app): State<Arc<App>>, Json(mut c): Json<Config>) -> R
     c.games.retain(|g| !g.trim().is_empty());
     c.ignore.retain(|g| !g.trim().is_empty());
     c.dirs.retain(|d| !d.trim().is_empty());
-    let port = app.cfg.lock().unwrap().port;
-    c.port = port; // changing the port needs a restart; keep it out of the UI
+    let old = app.cfg.lock().unwrap().clone();
+    // network settings need a restart and the UI must not be able to drop its own auth
+    (c.port, c.bind, c.token) = (old.port, old.bind, old.token);
     save(&cfg_path(), &c);
     *app.cfg.lock().unwrap() = c;
     Ok(Json(json!({"ok": true})))
 }
 
+fn token_ok(want: &str, req: &axum::extract::Request) -> (bool, bool) {
+    let eq = |got: &str| got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0;
+    let q = req.uri().query().unwrap_or("").split('&').any(|kv| kv.strip_prefix("token=").is_some_and(eq));
+    let c = req.headers().get_all("cookie").iter().filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';')).any(|kv| kv.trim().strip_prefix("ac_token=").is_some_and(eq));
+    (q || c, q)
+}
+
+async fn auth(State(app): State<Arc<App>>, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let want = app.cfg.lock().unwrap().token.clone();
+    if want.is_empty() {
+        return next.run(req).await;
+    }
+    match token_ok(&want, &req) {
+        (false, _) => (axum::http::StatusCode::UNAUTHORIZED, "open the link with ?token=… from the config / journal").into_response(),
+        (true, false) => next.run(req).await,
+        (true, true) => {
+            let mut r = next.run(req).await;
+            let c = format!("ac_token={want}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict");
+            r.headers_mut().insert("set-cookie", c.parse().unwrap());
+            r
+        }
+    }
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
-    let cfg: Config = if cfg_path().exists() { load(&cfg_path()) } else { Config::default() };
+    let mut cfg: Config = if cfg_path().exists() { load(&cfg_path()) } else { Config::default() };
+    let remote = cfg.bind.parse::<std::net::IpAddr>().map_or(true, |ip| !ip.is_loopback());
+    if remote && cfg.token.is_empty() {
+        let mut b = [0u8; 16];
+        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("urandom");
+        cfg.token = b.iter().map(|x| format!("{x:02x}")).collect();
+    }
     save(&cfg_path(), &cfg);
-    let port = cfg.port;
+    let (port, bind) = (cfg.port, cfg.bind.clone());
+    let tq = if cfg.token.is_empty() { String::new() } else { format!("/?token={}", cfg.token) };
     let app = Arc::new(App {
         cfg: Mutex::new(cfg),
         st: Mutex::new(Status::default()),
@@ -585,9 +623,10 @@ async fn main() {
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .route("/api/status", get(status))
         .route("/api/config", axum::routing::post(set_config))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app);
-    let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind port");
-    println!("auto-compress UI on http://127.0.0.1:{port}");
+    let l = tokio::net::TcpListener::bind((bind.as_str(), port)).await.expect("bind port");
+    println!("auto-compress UI on http://{bind}:{port}{tq}");
     axum::serve(l, r).await.unwrap();
 }
 
@@ -606,6 +645,15 @@ mod tests {
         let c = "reaper SteamLaunch AppId=1 -- /x/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point -- /y/steamapps/common/Antimatter Dimensions/AD.exe";
         assert_eq!(steam_game_name(c), "Antimatter Dimensions");
         assert_eq!(steam_game_name("reaper SteamLaunch AppId=1"), "steam game");
+    }
+
+    #[test]
+    fn token_check() {
+        let req = |uri: &str, cookie: &str| axum::http::Request::builder().uri(uri).header("cookie", cookie).body(axum::body::Body::empty()).unwrap();
+        assert_eq!(token_ok("abc", &req("/?token=abc", "")), (true, true));
+        assert_eq!(token_ok("abc", &req("/api/status", "x=1; ac_token=abc")), (true, false));
+        assert_eq!(token_ok("abc", &req("/?token=abd", "ac_token=ab")), (false, false));
+        assert_eq!(token_ok("abc", &req("/?token=", "")), (false, false));
     }
 
     #[test]
