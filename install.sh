@@ -110,6 +110,8 @@ else
   for d in "${dirs[@]}"; do [[ -d "$d" ]] && ok "$d" || warn "$d doesn't exist (yet)"; done
 
   prefix=$(ask "Only touch files starting with [Replay_]:"); prefix=${prefix:-Replay_}
+  recursive=false
+  [[ "$(ask 'Also look inside subfolders (e.g. one folder per game)? [y/N]')" =~ ^[Yy] ]] && recursive=true
 
   echo
   echo "  It compresses $(c 36 "${prefix}*.mp4") files and $(c 1 'replaces the originals') once the copy is verified."
@@ -120,7 +122,7 @@ else
   if [[ $encoder == libx265 ]]; then q='"quality": 24, "preset": "medium",'; else q=''; fi
   mkdir -p "$CFG_DIR"
   cat >"$CFG" <<EOF
-{ "dirs": [$dj], "prefix": $(json_str "$prefix"), "encoder": "$encoder", $q "paused": $([[ $start == true ]] && echo false || echo true), "port": $PORT }
+{ "dirs": [$dj], "prefix": $(json_str "$prefix"), "recursive": $recursive, "encoder": "$encoder", $q "paused": $([[ $start == true ]] && echo false || echo true), "port": $PORT }
 EOF
   ok "settings saved (everything else is editable in the web UI)"
 fi

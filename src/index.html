@@ -144,6 +144,7 @@
           <input id="prefix">
           <label for="dirs">FOLDERS (one per line)</label>
           <textarea id="dirs" rows="3"></textarea>
+          <label><input id="recursive" type="checkbox" style="width:auto"> ALSO LOOK IN SUBFOLDERS</label>
         </div>
         <div>
           <label for="max_cpu">PAUSE IF OTHER CPU USE &gt; %</label>
@@ -203,6 +204,7 @@ function fillForm(c, encoders) {
   $("encoder").innerHTML = encoders.map(e => `<option>${e}</option>`).join("");
   for (const k of ["encoder","preset","prefix",...NUM]) $(k).value = c[k];
   $("dirs").value = c.dirs.join("\n");
+  $("recursive").checked = c.recursive;
   $("games").value = c.games.join("\n");
   $("ignore").value = c.ignore.join("\n");
   $("enchint").textContent = HINTS[c.encoder][0];
@@ -225,6 +227,7 @@ $("cfg").onsubmit = async e => {
   for (const k of ["encoder","preset","prefix"]) c[k] = $(k).value.trim();
   for (const k of NUM) c[k] = Number($(k).value);
   c.dirs = $("dirs").value.split("\n").map(s => s.trim()).filter(Boolean);
+  c.recursive = $("recursive").checked;
   c.games = $("games").value.split("\n").map(s => s.trim()).filter(Boolean);
   c.ignore = $("ignore").value.split("\n").map(s => s.trim()).filter(Boolean);
   try { await send(c); $("msg").className = ""; $("msg").textContent = "> SAVED"; }

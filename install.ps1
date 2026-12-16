@@ -91,11 +91,12 @@ if (Test-Path $Cfg) {
 
   $prefix = Read-Host '  Only touch files starting with [Replay]'
   if (-not $prefix) { $prefix = 'Replay' }
+  $recursive = (Read-Host '  Also look inside subfolders (e.g. one folder per game)? [y/N]') -match '^[Yy]'
 
   Write-Host "`n  It compresses $prefix*.mp4 files and REPLACES THE ORIGINALS once the copy is verified."
   $start = (Read-Host '  Start compressing right away? (otherwise press START in the web UI) [y/N]') -match '^[Yy]'
 
-  $c = [ordered]@{ dirs = @($dirs); prefix = $prefix; encoder = $encoder; paused = -not $start; port = $Port }
+  $c = [ordered]@{ dirs = @($dirs); prefix = $prefix; recursive = $recursive; encoder = $encoder; paused = -not $start; port = $Port }
   if ($encoder -eq 'libx265') { $c.quality = 24; $c.preset = 'medium' }
   New-Item -ItemType Directory -Force $CfgDir | Out-Null
   [IO.File]::WriteAllText($Cfg, ($c | ConvertTo-Json)) # no BOM: serde_json rejects one, Set-Content on PS 5 writes it

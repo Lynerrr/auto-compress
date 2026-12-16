@@ -25,6 +25,7 @@ const ENCODERS: &[&str] = &["libsvtav1", "libx265"];
 struct Config {
     dirs: Vec<String>,
     prefix: String,
+    recursive: bool, // also look inside subfolders of dirs
     encoder: String,
     quality: u32,
     preset: String,
@@ -46,6 +47,7 @@ impl Default for Config {
         Config {
             dirs: vec![format!("{h}/Videos")], // gpu-screen-recorder's default; install.sh asks for the real ones
             prefix: if cfg!(windows) { "Replay" } else { "Replay_" }.into(), // OBS: "Replay 2026-…", gsr: "Replay_…"
+            recursive: false,
             encoder: "libsvtav1".into(),
             quality: 38, // benchmarked on CS2 1440p60: ~10 Mbps, VMAF ~95.5 (vs 30 Mbps source)
             preset: "6".into(),
@@ -301,28 +303,45 @@ fn monitor(app: Arc<App>) {
 
 // ---------- files ----------
 
+/// Files in dirs, and in their subfolders when recursive (symlinked folders are not followed, so no loops).
+fn walk(dirs: &[String], recursive: bool) -> Vec<fs::DirEntry> {
+    let mut todo: Vec<PathBuf> = dirs.iter().map(PathBuf::from).collect();
+    let mut out = vec![];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if recursive {
+                        todo.push(e.path())
+                    }
+                }
+                Ok(_) => out.push(e),
+                Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
 fn candidates(cfg: &Config, hist: &[Entry]) -> Vec<(PathBuf, u64)> {
     let mut out = vec![];
-    for d in &cfg.dirs {
-        let Ok(rd) = fs::read_dir(d) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&cfg.prefix) || !name.to_lowercase().ends_with(".mp4") {
-                continue;
-            }
-            let Ok(m) = e.metadata() else { continue };
-            let age = m.modified().ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(0);
-            if !m.is_file() || age < cfg.min_age {
-                continue;
-            }
-            let p = e.path();
-            let ps = p.to_string_lossy();
-            // done once ok; a failure is retried only if the file changed size
-            if hist.iter().any(|h| h.path == ps && (h.ok || h.orig == m.len())) {
-                continue;
-            }
-            out.push((p, m.len()));
+    for e in walk(&cfg.dirs, cfg.recursive) {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&cfg.prefix) || !name.to_lowercase().ends_with(".mp4") {
+            continue;
         }
+        let Ok(m) = e.metadata() else { continue };
+        let age = m.modified().ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(0);
+        if !m.is_file() || age < cfg.min_age {
+            continue;
+        }
+        let p = e.path();
+        let ps = p.to_string_lossy();
+        // done once ok; a failure is retried only if the file changed size
+        if hist.iter().any(|h| h.path == ps && (h.ok || h.orig == m.len())) {
+            continue;
+        }
+        out.push((p, m.len()));
     }
     out.sort_by_key(|(p, _)| fs::metadata(p).and_then(|m| m.modified()).ok());
     out
@@ -543,11 +562,10 @@ fn encode(app: &Arc<App>, cfg: &Config, src: &Path, size: u64, dur: f64) -> Resu
 
 fn worker(app: Arc<App>) {
     // leftovers from a crash / shutdown mid-encode
-    for d in &app.cfg.lock().unwrap().dirs {
-        for e in fs::read_dir(d).into_iter().flatten().flatten() {
-            if e.file_name().to_string_lossy().ends_with(PART) {
-                let _ = fs::remove_file(e.path());
-            }
+    let cfg = app.cfg.lock().unwrap().clone();
+    for e in walk(&cfg.dirs, cfg.recursive) {
+        if e.file_name().to_string_lossy().ends_with(PART) {
+            let _ = fs::remove_file(e.path());
         }
     }
     loop {
@@ -722,6 +740,22 @@ mod tests {
         assert_eq!(token_ok("abc", &req("/api/status", "x=1; ac_token=abc")), (true, false));
         assert_eq!(token_ok("abc", &req("/?token=abd", "ac_token=ab")), (false, false));
         assert_eq!(token_ok("abc", &req("/?token=", "")), (false, false));
+    }
+
+    #[test]
+    fn walk_subfolders() {
+        let root = std::env::temp_dir().join(format!("ac-walk-{}", std::process::id()));
+        fs::create_dir_all(root.join("Game/clips")).unwrap();
+        fs::write(root.join("a.mp4"), "").unwrap();
+        fs::write(root.join("Game/clips/b.mp4"), "").unwrap();
+        let names = |r| {
+            let mut v: Vec<String> = walk(&[root.to_string_lossy().into()], r).iter().map(|e| e.file_name().to_string_lossy().into()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(false), ["a.mp4"]);
+        assert_eq!(names(true), ["a.mp4", "b.mp4"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
