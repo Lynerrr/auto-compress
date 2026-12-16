@@ -69,7 +69,7 @@ else die "your ffmpeg has neither libsvtav1 nor libx265: $(distro_hint ffmpeg)";
 command -v curl >/dev/null || die "curl missing: $(distro_hint curl)"
 
 # ---------- binary ----------
-say "Installing binary"
+[[ -x "$BIN" ]] && say "Updating the installed binary" || say "Installing binary"
 mkdir -p "$(dirname "$BIN")"
 if [[ "$(uname -m)" == x86_64 ]]; then
   tmp=$(mktemp)
@@ -109,12 +109,13 @@ else
   ((${#dirs[@]})) || die "no folders given"
   for d in "${dirs[@]}"; do [[ -d "$d" ]] && ok "$d" || warn "$d doesn't exist (yet)"; done
 
-  prefix=$(ask "Only touch files starting with [Replay_]:"); prefix=${prefix:-Replay_}
+  prefix=$(ask "Only touch files starting with [Replay_] (* = every .mp4):"); prefix=${prefix:-Replay_}
   recursive=false
   [[ "$(ask 'Also look inside subfolders (e.g. one folder per game)? [y/N]')" =~ ^[Yy] ]] && recursive=true
 
   echo
-  echo "  It compresses $(c 36 "${prefix}*.mp4") files and $(c 1 'replaces the originals') once the copy is verified."
+  [[ $prefix == '*' ]] && what='ALL *.mp4' || what="${prefix}*.mp4"
+  echo "  It compresses $(c 36 "$what") files and $(c 1 'replaces the originals') once the copy is verified."
   start=false
   [[ "$(ask 'Start compressing right away? (otherwise press START in the web UI) [y/N]')" =~ ^[Yy] ]] && start=true
 

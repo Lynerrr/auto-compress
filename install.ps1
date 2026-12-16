@@ -63,9 +63,10 @@ elseif ($encs -match 'libx265') { $encoder = 'libx265'; warn 'no SVT-AV1 in your
 else { die 'your ffmpeg has neither libsvtav1 nor libx265: winget install Gyan.FFmpeg' }
 
 # ---------- binary ----------
-say 'Installing program'
+if (Test-Path $Bin) { say 'Updating the installed program' } else { say 'Installing program' }
 New-Item -ItemType Directory -Force $Dir | Out-Null
 stop-running
+Get-Process auto-compress -ErrorAction SilentlyContinue | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue # exe stays locked until it exits
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest's progress bar makes it crawl on PS 5
 Invoke-WebRequest "https://github.com/$Repo/releases/latest/download/auto-compress-x86_64-windows.exe" -OutFile "$Bin.tmp" -UseBasicParsing
 Move-Item "$Bin.tmp" $Bin -Force
@@ -89,11 +90,11 @@ if (Test-Path $Cfg) {
   if (-not $dirs) { die 'no folders given' }
   foreach ($d in $dirs) { if (Test-Path $d) { ok $d } else { warn "$d doesn't exist (yet)" } }
 
-  $prefix = Read-Host '  Only touch files starting with [Replay]'
+  $prefix = Read-Host '  Only touch files starting with [Replay] (* = every .mp4)'
   if (-not $prefix) { $prefix = 'Replay' }
   $recursive = (Read-Host '  Also look inside subfolders (e.g. one folder per game)? [y/N]') -match '^[Yy]'
 
-  Write-Host "`n  It compresses $prefix*.mp4 files and REPLACES THE ORIGINALS once the copy is verified."
+  Write-Host "`n  It compresses $(if ($prefix -eq '*') { 'ALL *.mp4' } else { "$prefix*.mp4" }) files and REPLACES THE ORIGINALS once the copy is verified."
   $start = (Read-Host '  Start compressing right away? (otherwise press START in the web UI) [y/N]') -match '^[Yy]'
 
   $c = [ordered]@{ dirs = @($dirs); prefix = $prefix; recursive = $recursive; encoder = $encoder; paused = -not $start; port = $Port }

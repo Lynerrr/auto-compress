@@ -24,7 +24,7 @@ const ENCODERS: &[&str] = &["libsvtav1", "libx265"];
 #[serde(default)]
 struct Config {
     dirs: Vec<String>,
-    prefix: String,
+    prefix: String, // "*" = every .mp4
     recursive: bool, // also look inside subfolders of dirs
     encoder: String,
     quality: u32,
@@ -53,9 +53,10 @@ impl Default for Config {
             preset: "6".into(),
             max_cpu: 40.0,
             max_gpu: 40.0,
-            // Windows: paths are matched with '/' separators; ".exe" would match every process there
-            games: if cfg!(windows) { vec!["steamapps/common".into()] } else { vec!["steamapps/common".into(), ".exe".into()] },
-            ignore: if cfg!(windows) { vec!["Steamworks Shared".into()] } else { [
+            // Windows finds games via Steam's RunningAppID and fullscreen windows; these patterns are extra (paths use '/')
+            games: if cfg!(windows) { vec![] } else { vec!["steamapps/common".into(), ".exe".into()] },
+            // always-on Steam apps that would otherwise count as a running game
+            ignore: if cfg!(windows) { ["Wallpaper Engine", "OBS Studio", "Lossless Scaling"].map(String::from).to_vec() } else { [
                 "SteamLinuxRuntime", "srt-bwrap", "pressure-vessel", "steam.exe", "services.exe", "winedevice.exe",
                 "plugplay.exe", "svchost.exe", "lsass.exe", "explorer.exe", "rpcss.exe", "tabtip.exe", "xalia.exe",
                 "rundll32.exe", "conhost.exe", "start.exe", "winedbg.exe", "steamwebhelper.exe",
@@ -327,7 +328,7 @@ fn candidates(cfg: &Config, hist: &[Entry]) -> Vec<(PathBuf, u64)> {
     let mut out = vec![];
     for e in walk(&cfg.dirs, cfg.recursive) {
         let name = e.file_name().to_string_lossy().to_string();
-        if !name.starts_with(&cfg.prefix) || !name.to_lowercase().ends_with(".mp4") {
+        if !(cfg.prefix == "*" || name.starts_with(&cfg.prefix)) || !name.to_lowercase().ends_with(".mp4") {
             continue;
         }
         let Ok(m) = e.metadata() else { continue };
@@ -681,6 +682,10 @@ async fn auth(State(app): State<Arc<App>>, req: axum::extract::Request, next: ax
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let mut cfg: Config = if cfg_path().exists() { load(&cfg_path()) } else { Config::default() };
+    // the first Windows build defaulted to this, which matches always-on Steam apps (Wallpaper Engine…) and blocked everything
+    if cfg!(windows) && cfg.games == ["steamapps/common"] {
+        cfg.games.clear();
+    }
     let remote = cfg.bind.parse::<std::net::IpAddr>().map_or(true, |ip| !ip.is_loopback());
     if remote && cfg.token.is_empty() {
         cfg.token = random_hex();

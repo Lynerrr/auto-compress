@@ -28,7 +28,9 @@ In PowerShell:
 irm https://raw.githubusercontent.com/Lynerrr/auto-compress/main/install.ps1 | iex
 ```
 
-If ffmpeg is missing, the installer gets it with winget (`Gyan.FFmpeg`). It finds your OBS recording folders, puts the program in `%LOCALAPPDATA%\auto-compress` and starts it on login (no window, so use the web UI). The default prefix is `Replay`, which matches OBS replay buffer files. On Windows a game is detected only if it is a Steam game; for anything else, the GPU limit (3D load, as Task Manager shows it) does the job. Only the CPU encoders (SVT-AV1, x265) are offered.
+If ffmpeg is missing, the installer gets it with winget (`Gyan.FFmpeg`). It finds your OBS recording folders, puts the program in `%LOCALAPPDATA%\auto-compress` and starts it on login (no window, so use the web UI). The default prefix is `Replay`, which matches OBS replay buffer files; `*` means every `.mp4`. On Windows, a game counts as running when Steam says one is running, or when any app is fullscreen in the foreground (a fullscreen video too: press **[ not demanding, ignore it ]** for your browser if that bothers you). Anything else is covered by the GPU limit (3D load, as Task Manager shows it). Only the CPU encoders (SVT-AV1, x265) are offered.
+
+To update, run the same install command again: it keeps your settings.
 
 Uninstall: `$env:AC_UNINSTALL=1; irm https://raw.githubusercontent.com/Lynerrr/auto-compress/main/install.ps1 | iex`
 

@@ -37,6 +37,39 @@ extern "system" {
     fn Process32NextW(h: H, e: *mut ProcEntry) -> i32;
     fn GetDiskFreeSpaceExW(path: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
 }
+#[repr(C)]
+#[derive(Default)]
+struct Rect {
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetForegroundWindow() -> H;
+    fn GetShellWindow() -> H;
+    fn GetWindowRect(h: H, r: *mut Rect) -> i32;
+    fn MonitorFromWindow(h: H, flags: u32) -> H;
+    fn GetMonitorInfoW(m: H, i: *mut MonitorInfo) -> i32;
+    fn GetWindowThreadProcessId(h: H, pid: *mut u32) -> u32;
+    fn GetClassNameW(h: H, buf: *mut u16, n: i32) -> i32;
+    fn SetProcessDPIAware() -> i32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(key: H, sub: *const u16, val: *const u16, flags: u32, ty: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+}
 #[link(name = "ntdll")]
 extern "system" {
     fn NtSuspendProcess(h: H) -> i32;
@@ -104,7 +137,72 @@ pub fn gpu_busy() -> f32 {
             return 0.0;
         }
         let items = std::slice::from_raw_parts(buf.as_ptr().cast::<PdhItem>(), n as usize);
-        items.iter().filter(|i| i.status == 0).map(|i| i.value).sum::<f64>().min(100.0) as f32
+        let vals = items.iter().filter(|i| i.status == 0 && !i.name.is_null()).map(|i| {
+            let len = (0..).take_while(|&k| *i.name.add(k) != 0).count();
+            (String::from_utf16_lossy(std::slice::from_raw_parts(i.name, len)), i.value)
+        });
+        busiest_engine(vals) as f32
+    }
+}
+
+/// Instances are per process: "pid_123_luid_0x0_0xD1B5_phys_0_eng_0_engtype_3D". Sum per engine (as Task Manager
+/// does), then take the busiest, so an iGPU + dGPU pair can't add up past 100%.
+fn busiest_engine(vals: impl Iterator<Item = (String, f64)>) -> f64 {
+    let mut per: std::collections::HashMap<String, f64> = Default::default();
+    for (name, v) in vals {
+        let engine = name.split_once("_luid_").map_or(name.clone(), |x| x.1.to_string());
+        *per.entry(engine).or_default() += v;
+    }
+    per.into_values().fold(0.0, f64::max).min(100.0)
+}
+
+fn reg_dword(sub: &str, val: &str) -> Option<u32> {
+    let (mut d, mut n) = (0u32, 4u32);
+    // HKEY_CURRENT_USER, RRF_RT_REG_DWORD
+    let r = unsafe { RegGetValueW(0x8000_0001usize as H, wide(sub).as_ptr(), wide(val).as_ptr(), 0x10, std::ptr::null_mut(), (&mut d as *mut u32).cast(), &mut n) };
+    (r == 0).then_some(d)
+}
+
+fn reg_string(sub: &str, val: &str) -> Option<String> {
+    let mut buf = [0u16; 512];
+    let mut n = (buf.len() * 2) as u32;
+    // HKEY_CURRENT_USER, RRF_RT_REG_SZ
+    let r = unsafe { RegGetValueW(0x8000_0001usize as H, wide(sub).as_ptr(), wide(val).as_ptr(), 0x2, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut n) };
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    (r == 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Steam sets RunningAppID while any game (or app) it launched is running.
+fn steam_app() -> Option<String> {
+    let id = reg_dword(r"Software\Valve\Steam", "RunningAppID").filter(|&id| id != 0)?;
+    Some(reg_string(&format!(r"Software\Valve\Steam\Apps\{id}"), "Name").unwrap_or_else(|| format!("steam app {id}")))
+}
+
+/// Exe name of the foreground window if it covers its whole monitor (exclusive or borderless fullscreen).
+fn fullscreen_app() -> Option<String> {
+    unsafe {
+        SetProcessDPIAware(); // real pixels, so window and monitor rects compare correctly
+        let w = GetForegroundWindow();
+        if w.is_null() || w == GetShellWindow() {
+            return None;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
+        if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "WorkerW" | "Progman") {
+            return None; // the desktop
+        }
+        let (mut r, mut mi) = (Rect::default(), MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() });
+        if GetWindowRect(w, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(w, 2), &mut mi) == 0 {
+            return None;
+        }
+        let m = &mi.monitor;
+        if !(r.l <= m.l && r.t <= m.t && r.r >= m.r && r.b >= m.b) {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        let path = image_path(pid);
+        Some(path.rsplit(['\\', '/']).next().unwrap_or("fullscreen app").to_string())
     }
 }
 
@@ -142,8 +240,19 @@ fn image_path(pid: u32) -> String {
     }
 }
 
-/// (label for the UI, key to put in the ignore list); paths use '/' so the Linux patterns apply.
+/// (label for the UI, key to put in the ignore list): a Steam game, a fullscreen window, or a process matching
+/// the user's patterns (paths use '/' so the Linux patterns apply).
 pub fn game_running(pats: &[String], ignore: &[String]) -> Option<(String, String)> {
+    let skip = |k: &str| ignore.iter().any(|i| k.contains(i.as_str()));
+    if let Some(name) = steam_app().filter(|n| !skip(n)) {
+        return Some((format!("{name} (steam)"), name));
+    }
+    if let Some(exe) = fullscreen_app().filter(|n| !skip(n)) {
+        return Some((format!("{exe} (fullscreen)"), exe));
+    }
+    if pats.is_empty() {
+        return None;
+    }
     let me = std::process::id();
     for (pid, name) in processes() {
         if pid == me || pid == 0 {
@@ -181,4 +290,18 @@ pub fn freeze(h: H, stop: bool) {
 pub fn random(b: &mut [u8]) {
     let r = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, 2) }; // BCRYPT_USE_SYSTEM_PREFERRED_RNG
     assert_eq!(r, 0, "BCryptGenRandom failed");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn gpu_engines() {
+        let v = [
+            ("pid_1_luid_0x0_0xA_phys_0_eng_0_engtype_3D", 30.0),
+            ("pid_2_luid_0x0_0xA_phys_0_eng_0_engtype_3D", 25.0), // same engine: adds up
+            ("pid_3_luid_0x0_0xB_phys_0_eng_0_engtype_3D", 40.0), // other GPU: separate
+        ];
+        assert_eq!(super::busiest_engine(v.iter().map(|(n, x)| (n.to_string(), *x))), 55.0);
+        assert_eq!(super::busiest_engine(std::iter::empty()), 0.0);
+    }
 }
