@@ -1,6 +1,7 @@
 # Builds the Windows exe and attaches it to a release (install.ps1 downloads it from the latest one).
 name: windows
 on:
+  push:
   release:
     types: [published]
   workflow_dispatch:
