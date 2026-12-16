@@ -20,6 +20,18 @@ It starts **paused** unless you said otherwise. Open the UI, check the settings,
 
 **Needs:** x86_64 Linux with systemd, and ffmpeg 5.1+ (ideally with SVT-AV1; x265 is used as a fallback).
 
+### Windows
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Lynerrr/auto-compress/main/install.ps1 | iex
+```
+
+If ffmpeg is missing, the installer gets it with winget (`Gyan.FFmpeg`). It finds your OBS recording folders, puts the program in `%LOCALAPPDATA%\auto-compress` and starts it on login (no window, so use the web UI). The default prefix is `Replay`, which matches OBS replay buffer files. On Windows a game is detected only if it is a Steam game; for anything else, the GPU limit (3D load, as Task Manager shows it) does the job. Only the CPU encoders (SVT-AV1, x265) are offered.
+
+Uninstall: `$env:AC_UNINSTALL=1; irm https://raw.githubusercontent.com/Lynerrr/auto-compress/main/install.ps1 | iex`
+
 ## Use
 
 | Status | Meaning |

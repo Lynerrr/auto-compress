@@ -1,8 +1,9 @@
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window at login
+
 use axum::{extract::State, response::Html, routing::get, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    ffi::CString,
     fs,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -14,7 +15,10 @@ use std::{
 
 const TAG: &str = "auto-compress";
 const PART: &str = ".ac-part.mp4";
-const ENCODERS: [&str; 4] = ["libsvtav1", "libx265", "av1_vaapi", "hevc_vaapi"];
+#[cfg(unix)]
+const ENCODERS: &[&str] = &["libsvtav1", "libx265", "av1_vaapi", "hevc_vaapi"];
+#[cfg(windows)]
+const ENCODERS: &[&str] = &["libsvtav1", "libx265"];
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -41,20 +45,21 @@ impl Default for Config {
         let h = home();
         Config {
             dirs: vec![format!("{h}/Videos")], // gpu-screen-recorder's default; install.sh asks for the real ones
-            prefix: "Replay_".into(),
+            prefix: if cfg!(windows) { "Replay" } else { "Replay_" }.into(), // OBS: "Replay 2026-…", gsr: "Replay_…"
             encoder: "libsvtav1".into(),
             quality: 38, // benchmarked on CS2 1440p60: ~10 Mbps, VMAF ~95.5 (vs 30 Mbps source)
             preset: "6".into(),
             max_cpu: 40.0,
             max_gpu: 40.0,
-            games: vec!["steamapps/common".into(), ".exe".into()],
-            ignore: [
+            // Windows: paths are matched with '/' separators; ".exe" would match every process there
+            games: if cfg!(windows) { vec!["steamapps/common".into()] } else { vec!["steamapps/common".into(), ".exe".into()] },
+            ignore: if cfg!(windows) { vec!["Steamworks Shared".into()] } else { [
                 "SteamLinuxRuntime", "srt-bwrap", "pressure-vessel", "steam.exe", "services.exe", "winedevice.exe",
                 "plugplay.exe", "svchost.exe", "lsass.exe", "explorer.exe", "rpcss.exe", "tabtip.exe", "xalia.exe",
                 "rundll32.exe", "conhost.exe", "start.exe", "winedbg.exe", "steamwebhelper.exe",
             ]
             .map(String::from)
-            .to_vec(),
+            .to_vec() },
             resume_after: 30,
             min_age: 120,
             paused: true, // first run waits for the user to check settings before touching originals
@@ -117,7 +122,7 @@ struct App {
 }
 
 fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| "/".into())
 }
 fn cfg_path() -> PathBuf {
     PathBuf::from(home()).join(".config/auto-compress/config.json")
@@ -142,6 +147,7 @@ fn save<T: Serialize>(p: &Path, v: &T) {
 
 // ---------- system load ----------
 
+#[cfg(unix)]
 fn cpu_ticks() -> (u64, u64) {
     let s = fs::read_to_string("/proc/stat").unwrap_or_default();
     let v: Vec<u64> = s.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
@@ -150,13 +156,20 @@ fn cpu_ticks() -> (u64, u64) {
     (total - idle, total)
 }
 
+#[cfg(unix)]
+fn pid_ticks(pid: u32) -> u64 {
+    parse_pid_ticks(&fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default())
+}
+
 /// utime+stime from /proc/<pid>/stat; comm may contain spaces/parens so split after the last ')'.
+#[cfg(unix)]
 fn parse_pid_ticks(stat: &str) -> u64 {
     let rest = stat.rsplit_once(')').map(|x| x.1).unwrap_or("");
     let f: Vec<&str> = rest.split_whitespace().collect();
     f.get(11).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0)
 }
 
+#[cfg(unix)]
 fn gpu_busy() -> f32 {
     let mut m = 0f32;
     if let Ok(rd) = fs::read_dir("/sys/class/drm") {
@@ -170,6 +183,7 @@ fn gpu_busy() -> f32 {
 }
 
 /// (label for the UI, key to put in the ignore list)
+#[cfg(unix)]
 fn game_running(pats: &[String], ignore: &[String]) -> Option<(String, String)> {
     let me = std::process::id().to_string();
     for e in fs::read_dir("/proc").ok()?.flatten() {
@@ -213,8 +227,9 @@ fn steam_game_name(cmd: &str) -> String {
         .unwrap_or_else(|| "steam game".into())
 }
 
+#[cfg(unix)]
 fn disk(p: &str) -> (u64, u64) {
-    let Ok(c) = CString::new(p) else { return (0, 0) };
+    let Ok(c) = std::ffi::CString::new(p) else { return (0, 0) };
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return (0, 0);
@@ -232,7 +247,7 @@ fn monitor(app: Arc<App>) {
         let cfg = app.cfg.lock().unwrap().clone();
         let (b, t) = cpu_ticks();
         let pid = app.ff_pid.load(Ordering::Relaxed);
-        let f = if pid == 0 { 0 } else { parse_pid_ticks(&fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default()) };
+        let f = if pid == 0 { 0 } else { pid_ticks(pid) };
         if pid != last_pid {
             pf = f;
             last_pid = pid;
@@ -265,7 +280,10 @@ fn monitor(app: Arc<App>) {
         // one entry per filesystem the watched folders live on
         let mut disks: Vec<(u64, Disk)> = vec![];
         for d in &cfg.dirs {
+            #[cfg(unix)]
             let Ok(dev) = fs::metadata(d).map(|m| std::os::unix::fs::MetadataExt::dev(&m)) else { continue };
+            #[cfg(windows)] // shortcut: groups by drive letter, UNC shares all land in one bucket
+            let Some(dev) = fs::metadata(d).ok().and(d.chars().next()).map(|c| c.to_ascii_uppercase() as u64) else { continue };
             let short = d.replacen(&home(), "~", 1);
             match disks.iter_mut().find(|x| x.0 == dev) {
                 Some(x) => x.1.dirs.push(short),
@@ -312,7 +330,7 @@ fn candidates(cfg: &Config, hist: &[Entry]) -> Vec<(PathBuf, u64)> {
 
 /// (duration seconds, already tagged by us)
 fn probe(p: &Path) -> Result<(f64, bool), String> {
-    let o = Command::new("ffprobe")
+    let o = hidden("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration:format_tags=comment", "-of", "json"])
         .arg(p)
         .output()
@@ -341,6 +359,7 @@ fn vaapi_device() -> String {
         .unwrap_or_else(|| "/dev/dri/renderD128".into())
 }
 
+#[cfg(unix)]
 /// ananicy-cpp (CachyOS) forces processes named "ffmpeg" to nice 9; a differently named symlink keeps our nice 19.
 fn ffmpeg_link() -> String {
     let link = hist_path().with_file_name("ac-ffmpeg");
@@ -355,7 +374,7 @@ fn ffmpeg_link() -> String {
 
 fn ffmpeg_args(cfg: &Config, src: &Path, out: &Path) -> Vec<String> {
     let q = cfg.quality.to_string();
-    let mut a: Vec<String> = ["-n", "19", "ionice", "-c3", "chrt", "-i", "0", &ffmpeg_link(), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
+    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
         .map(String::from)
         .to_vec();
     let vaapi = cfg.encoder.ends_with("_vaapi");
@@ -381,6 +400,49 @@ fn ffmpeg_args(cfg: &Config, src: &Path, out: &Path) -> Vec<String> {
     a
 }
 
+/// A command that never flashes a console window on Windows.
+fn hidden(name: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+/// ffmpeg at the lowest CPU (and on Linux IO) priority; the encoder args are appended by the caller.
+fn ff_command() -> Command {
+    #[cfg(unix)]
+    {
+        let mut c = Command::new("nice");
+        c.args(["-n", "19", "ionice", "-c3", "chrt", "-i", "0", &ffmpeg_link()]);
+        c
+    }
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("ffmpeg");
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000 | 0x40); // CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS
+        c
+    }
+}
+
+fn freeze(child: &std::process::Child, stop: bool) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, if stop { libc::SIGSTOP } else { libc::SIGCONT });
+    }
+    #[cfg(windows)]
+    win::freeze(std::os::windows::io::AsRawHandle::as_raw_handle(child), stop);
+}
+
+fn random_hex() -> String {
+    let mut b = [0u8; 16];
+    #[cfg(unix)]
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("urandom");
+    #[cfg(windows)]
+    win::random(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 fn record(app: &App, e: Entry) {
     let mut h = app.hist.lock().unwrap();
     h.push(e);
@@ -396,7 +458,7 @@ fn set_state(app: &App, state: &str, reason: &str) {
 fn encode(app: &Arc<App>, cfg: &Config, src: &Path, size: u64, dur: f64) -> Result<(u64, u64), String> {
     let name = src.file_name().unwrap().to_string_lossy().to_string();
     let tmp = src.with_file_name(format!(".{name}{PART}"));
-    let mut child = Command::new("nice")
+    let mut child = ff_command()
         .args(ffmpeg_args(cfg, src, &tmp))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -438,7 +500,7 @@ fn encode(app: &Arc<App>, cfg: &Config, src: &Path, size: u64, dur: f64) -> Resu
         let busy = app.st.lock().unwrap().busy.clone();
         let want_stop = paused || busy.is_some();
         if want_stop != stopped {
-            unsafe { libc::kill(pid as i32, if want_stop { libc::SIGSTOP } else { libc::SIGCONT }) };
+            freeze(&child, want_stop);
             stopped = want_stop;
         }
         match (paused, busy) {
@@ -603,9 +665,7 @@ async fn main() {
     let mut cfg: Config = if cfg_path().exists() { load(&cfg_path()) } else { Config::default() };
     let remote = cfg.bind.parse::<std::net::IpAddr>().map_or(true, |ip| !ip.is_loopback());
     if remote && cfg.token.is_empty() {
-        let mut b = [0u8; 16];
-        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("urandom");
-        cfg.token = b.iter().map(|x| format!("{x:02x}")).collect();
+        cfg.token = random_hex();
     }
     save(&cfg_path(), &cfg);
     let (port, bind) = (cfg.port, cfg.bind.clone());
@@ -630,10 +690,17 @@ async fn main() {
     axum::serve(l, r).await.unwrap();
 }
 
+#[cfg(windows)]
+use win::{cpu_ticks, disk, game_running, gpu_busy, pid_ticks};
+
+#[cfg(windows)]
+mod win;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn pid_ticks_with_weird_comm() {
         let s = "123 (my (game) x) S 1 2 3 4 5 6 7 8 9 10 111 222 0 0 20 0";
@@ -645,6 +712,7 @@ mod tests {
         let c = "reaper SteamLaunch AppId=1 -- /x/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point -- /y/steamapps/common/Antimatter Dimensions/AD.exe";
         assert_eq!(steam_game_name(c), "Antimatter Dimensions");
         assert_eq!(steam_game_name("reaper SteamLaunch AppId=1"), "steam game");
+        assert_eq!(steam_game_name(&r"D:\SteamLibrary\steamapps\common\Hades II\Ship\Hades2.exe".replace('\\', "/")), "Hades II");
     }
 
     #[test]
